@@ -15,6 +15,8 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -34,6 +36,7 @@ class MonitorService : Service() {
     private var worker: Thread? = null
     private var lastAlertAt = 0L
     private var lastStatusUpdateAt = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,36 +70,76 @@ class MonitorService : Service() {
 
         running = true
         LevelStore.setRunning(true)
-        worker = Thread(::listenLoop, "decibel-listener").also { it.start() }
+        // Houdt de processor wakker zodat metingen op het ingestelde interval ook bij uitgeschakeld scherm doorgaan.
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "decibelwacht:monitor")
+            .apply { setReferenceCounted(false); acquire() }
+        worker = Thread(::mainLoop, "decibel-listener").also { it.start() }
         return START_STICKY
     }
 
     override fun onDestroy() {
         running = false
         worker?.interrupt()
+        try { wakeLock?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
         LevelStore.setRunning(false)
         super.onDestroy()
     }
 
     // ---------------------------------------------------------------- meten
 
-    private fun listenLoop() {
-        val sampleRate = 44100
+    /** Beslist steeds: meten, wachten tot de volgende meting, of wachten tot het schema weer aan is. */
+    private fun mainLoop() {
+        while (running) {
+            if (!Prefs.inSchedule(this)) {
+                LevelStore.setPhase(LevelStore.Phase.OUTSIDE)
+                updateStatus(getString(R.string.status_outside))
+                waitWhile(30_000L) { !Prefs.inSchedule(this) }
+                continue
+            }
+            val interval = Prefs.intervalMinutes(this)
+            if (interval == 0) {
+                if (!listen(null)) return
+            } else {
+                if (!listen(MEASURE_MS)) return
+                if (!running || !Prefs.inSchedule(this)) continue
+                LevelStore.setPhase(LevelStore.Phase.WAITING)
+                updateStatus(getString(R.string.status_waiting, interval))
+                waitWhile(interval * 60_000L) {
+                    Prefs.inSchedule(this) && Prefs.intervalMinutes(this) == interval
+                }
+            }
+        }
+    }
+
+    private fun waitWhile(ms: Long, keepWaiting: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + ms
+        while (running && SystemClock.elapsedRealtime() < end && keepWaiting()) {
+            try { Thread.sleep(1000) } catch (_: InterruptedException) { return }
+        }
+    }
+
+    /**
+     * Luistert [durationMs] lang, of doorlopend als die null is.
+     * Geeft false terug als de microfoon niet te gebruiken is (dan stopt de service).
+     */
+    private fun listen(durationMs: Long?): Boolean {
+        val sampleRate = 16000 // genoeg voor een geluidsniveau en zuiniger dan 44,1 kHz
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
-        if (minBuf <= 0) { stopSelf(); return }
-        val bufSize = max(minBuf, 8192)
+        if (minBuf <= 0) { stopSelf(); return false }
+        val recorder = createRecorder(sampleRate, max(minBuf, 4096))
+        if (recorder == null) { stopSelf(); return false }
 
-        val recorder = createRecorder(sampleRate, bufSize)
-        if (recorder == null) { stopSelf(); return }
-
-        val chunk = ShortArray(2048)            // ~46 ms
-        val chunksPerWindow = 5                 // ~230 ms per meetvenster
+        LevelStore.setPhase(LevelStore.Phase.LISTENING)
+        val chunk = ShortArray(1024)            // ~64 ms
+        val chunksPerWindow = 4                 // ~256 ms per meetvenster
         var windowEnergy = 0.0
         var windowSamples = 0
         var windowChunks = 0
         var loudWindows = 0                     // opeenvolgende vensters boven de drempel
+        val startedAt = SystemClock.elapsedRealtime()
 
         try {
             recorder.startRecording()
@@ -104,8 +147,8 @@ class MonitorService : Service() {
                 val n = recorder.read(chunk, 0, chunk.size)
                 if (n <= 0) continue
                 for (i in 0 until n) {
-                    val s = chunk[i].toDouble()
-                    windowEnergy += s * s
+                    val v = chunk[i].toDouble()
+                    windowEnergy += v * v
                 }
                 windowSamples += n
                 windowChunks++
@@ -132,6 +175,10 @@ class MonitorService : Service() {
                     lastStatusUpdateAt = now
                     updateStatus("${db.toInt()} dB")
                 }
+
+                if (!Prefs.inSchedule(this)) break
+                if (durationMs == null && Prefs.intervalMinutes(this) != 0) break
+                if (durationMs != null && SystemClock.elapsedRealtime() - startedAt >= durationMs) break
             }
         } catch (_: Exception) {
             // service wordt afgesloten
@@ -139,6 +186,7 @@ class MonitorService : Service() {
             try { recorder.stop() } catch (_: Exception) {}
             recorder.release()
         }
+        return true
     }
 
     private fun createRecorder(sampleRate: Int, bufSize: Int): AudioRecord? {
@@ -235,6 +283,7 @@ class MonitorService : Service() {
         private const val ID_ALERT = 2
         private const val ALERT_AFTER_WINDOWS = 4          // ~1 seconde
         private const val ALERT_COOLDOWN_MS = 30_000L
+        private const val MEASURE_MS = 10_000L             // meetduur per keer bij een interval
         private val VIBRATION = longArrayOf(0, 500, 200, 500, 200, 900)
 
         fun start(context: Context) {

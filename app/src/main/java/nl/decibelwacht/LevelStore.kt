@@ -6,11 +6,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** Deelt de laatste metingen tussen de service en het scherm. Alleen de main-thread leest de historie. */
 object LevelStore {
+    enum class Phase { LISTENING, WAITING, OUTSIDE }
+
     interface Listener {
         fun onLevel(db: Float, running: Boolean)
     }
 
-    private const val MAX_POINTS = 240 // ~1 minuut bij 4 metingen per seconde
+    private const val MAX_POINTS = 240
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<Listener>()
 
@@ -18,6 +20,8 @@ object LevelStore {
     var running = false
         private set
     var current = 0f
+        private set
+    var phase = Phase.LISTENING
         private set
 
     fun add(l: Listener) { listeners.add(l) }
@@ -32,10 +36,17 @@ object LevelStore {
         }
     }
 
+    fun setPhase(p: Phase) {
+        main.post {
+            phase = p
+            listeners.forEach { it.onLevel(current, running) }
+        }
+    }
+
     fun setRunning(value: Boolean) {
         main.post {
             running = value
-            if (!value) current = 0f
+            if (!value) { current = 0f; phase = Phase.LISTENING }
             listeners.forEach { it.onLevel(current, running) }
         }
     }

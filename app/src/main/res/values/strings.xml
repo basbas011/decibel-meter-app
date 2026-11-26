@@ -16,4 +16,12 @@
     <string name="alert_text">Nu %1$d dB (grens %2$d dB). Bescherm je oren.</string>
     <string name="threshold_title">Grens voor melding</string>
     <string name="calibration_title">Kalibratie</string>
+    <string name="status_outside">Buiten het schema, er wordt nu niet gemeten</string>
+    <string name="status_waiting">Volgende meting over maximaal %1$d min</string>
+    <string name="interval_continuous">Luister continu</string>
+    <string name="interval_label">Luister elke %1$d min (10 seconden per keer)</string>
+    <string name="schedule_title">Alleen op vaste tijden meten</string>
+    <string name="from_time">Van %1$s</string>
+    <string name="to_time">Tot %1$s</string>
+    <string name="hint_interval">Meer minuten tussen metingen spaart batterij, maar een kort hard geluid ertussen wordt gemist.</string>
 </resources>

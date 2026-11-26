@@ -6,7 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** Deelt de laatste metingen tussen de service en het scherm. Alleen de main-thread leest de historie. */
 object LevelStore {
-    enum class Phase { LISTENING, WAITING, OUTSIDE }
+    enum class Phase { LISTENING, WAITING, OUTSIDE, PAUSED }
 
     interface Listener {
         fun onLevel(db: Float, running: Boolean)

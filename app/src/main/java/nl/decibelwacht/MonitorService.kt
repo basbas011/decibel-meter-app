@@ -22,13 +22,16 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
  * Foreground-service die op de achtergrond de microfoon afluistert, het geluidsniveau
- * in dB schat en een melding geeft als het te lang te hard is.
+ * in dB schat, de dag bijhoudt en een melding geeft als het te lang te hard is.
  */
 class MonitorService : Service() {
 
@@ -36,14 +39,23 @@ class MonitorService : Service() {
     private var worker: Thread? = null
     private var lastAlertAt = 0L
     private var lastStatusUpdateAt = 0L
+    private var lastSaveAt = 0L
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_PAUSE -> {
+                Prefs.setPausedUntil(this, System.currentTimeMillis() + PAUSE_MS)
+                getSystemService(NotificationManager::class.java).cancel(ID_ALERT)
+                if (!running) { stopSelf(); return START_NOT_STICKY }
+                return START_STICKY
+            }
         }
         if (running) return START_STICKY
 
@@ -54,6 +66,7 @@ class MonitorService : Service() {
             return START_NOT_STICKY
         }
 
+        StatsStore.init(this)
         createChannels()
         try {
             val notification = statusNotification(getString(R.string.status_listening))
@@ -81,6 +94,8 @@ class MonitorService : Service() {
     override fun onDestroy() {
         running = false
         worker?.interrupt()
+        StatsStore.endAlert()
+        StatsStore.save()
         try { wakeLock?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
         LevelStore.setRunning(false)
         super.onDestroy()
@@ -88,13 +103,21 @@ class MonitorService : Service() {
 
     // ---------------------------------------------------------------- meten
 
-    /** Beslist steeds: meten, wachten tot de volgende meting, of wachten tot het schema weer aan is. */
+    private fun canListen() = Prefs.inSchedule(this) && !Prefs.isPaused(this)
+
+    /** Beslist steeds: meten, wachten tot de volgende meting, gepauzeerd, of buiten het schema. */
     private fun mainLoop() {
         while (running) {
+            if (Prefs.isPaused(this)) {
+                LevelStore.setPhase(LevelStore.Phase.PAUSED)
+                updateStatus(getString(R.string.status_paused, clock(Prefs.pausedUntil(this))))
+                waitWhile(60 * 60_000L) { Prefs.isPaused(this) }
+                continue
+            }
             if (!Prefs.inSchedule(this)) {
                 LevelStore.setPhase(LevelStore.Phase.OUTSIDE)
                 updateStatus(getString(R.string.status_outside))
-                waitWhile(30_000L) { !Prefs.inSchedule(this) }
+                waitWhile(30_000L) { !Prefs.inSchedule(this) && !Prefs.isPaused(this) }
                 continue
             }
             val interval = Prefs.intervalMinutes(this)
@@ -102,11 +125,11 @@ class MonitorService : Service() {
                 if (!listen(null)) return
             } else {
                 if (!listen(MEASURE_MS)) return
-                if (!running || !Prefs.inSchedule(this)) continue
+                if (!running || !canListen()) continue
                 LevelStore.setPhase(LevelStore.Phase.WAITING)
                 updateStatus(getString(R.string.status_waiting, interval))
                 waitWhile(interval * 60_000L) {
-                    Prefs.inSchedule(this) && Prefs.intervalMinutes(this) == interval
+                    canListen() && Prefs.intervalMinutes(this) == interval
                 }
             }
         }
@@ -124,21 +147,20 @@ class MonitorService : Service() {
      * Geeft false terug als de microfoon niet te gebruiken is (dan stopt de service).
      */
     private fun listen(durationMs: Long?): Boolean {
-        val sampleRate = 16000 // genoeg voor een geluidsniveau en zuiniger dan 44,1 kHz
         val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+            SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuf <= 0) { stopSelf(); return false }
-        val recorder = createRecorder(sampleRate, max(minBuf, 4096))
+        val recorder = createRecorder(SAMPLE_RATE, max(minBuf, 4096))
         if (recorder == null) { stopSelf(); return false }
 
         LevelStore.setPhase(LevelStore.Phase.LISTENING)
-        val chunk = ShortArray(1024)            // ~64 ms
-        val chunksPerWindow = 4                 // ~256 ms per meetvenster
+        val chunk = ShortArray(CHUNK)
         var windowEnergy = 0.0
         var windowSamples = 0
         var windowChunks = 0
         var loudWindows = 0                     // opeenvolgende vensters boven de drempel
+        var inEpisode = false                   // loopt er een melding?
         val startedAt = SystemClock.elapsedRealtime()
 
         try {
@@ -152,7 +174,7 @@ class MonitorService : Service() {
                 }
                 windowSamples += n
                 windowChunks++
-                if (windowChunks < chunksPerWindow) continue
+                if (windowChunks < CHUNKS_PER_WINDOW) continue
 
                 val rms = sqrt(windowEnergy / windowSamples)
                 windowEnergy = 0.0; windowSamples = 0; windowChunks = 0
@@ -162,21 +184,34 @@ class MonitorService : Service() {
                 LevelStore.publish(db)
 
                 val threshold = Prefs.threshold(this)
-                loudWindows = if (db >= threshold) loudWindows + 1 else 0
-                val now = System.currentTimeMillis()
+                val loud = db >= threshold
+                StatsStore.addSample(db, WINDOW_SEC, loud)
+                loudWindows = if (loud) loudWindows + 1 else 0
+                if (loudWindows == 0 && inEpisode) { inEpisode = false; StatsStore.endAlert() }
+                if (inEpisode) StatsStore.extendAlert(db, WINDOW_SEC)
 
+                val now = System.currentTimeMillis()
                 // Pas melden als het ~1 seconde aanhoudt (voorkomt meldingen bij één klap)
                 // en maximaal één melding per 30 seconden.
                 if (loudWindows >= ALERT_AFTER_WINDOWS && now - lastAlertAt > ALERT_COOLDOWN_MS) {
                     lastAlertAt = now
+                    if (!inEpisode) {
+                        inEpisode = true
+                        StatsStore.startAlert(db)
+                        StatsStore.extendAlert(db, WINDOW_SEC * ALERT_AFTER_WINDOWS)
+                    }
                     sendAlert(db.toInt(), threshold)
                 }
                 if (now - lastStatusUpdateAt > 2000) {
                     lastStatusUpdateAt = now
                     updateStatus("${db.toInt()} dB")
                 }
+                if (now - lastSaveAt > 30_000) {
+                    lastSaveAt = now
+                    StatsStore.save()
+                }
 
-                if (!Prefs.inSchedule(this)) break
+                if (!canListen()) break
                 if (durationMs == null && Prefs.intervalMinutes(this) != 0) break
                 if (durationMs != null && SystemClock.elapsedRealtime() - startedAt >= durationMs) break
             }
@@ -185,6 +220,8 @@ class MonitorService : Service() {
         } finally {
             try { recorder.stop() } catch (_: Exception) {}
             recorder.release()
+            if (inEpisode) StatsStore.endAlert()
+            StatsStore.save()
         }
         return true
     }
@@ -209,16 +246,19 @@ class MonitorService : Service() {
 
     // ------------------------------------------------------------ meldingen
 
+    private fun clock(ms: Long): String = SimpleDateFormat("HH:mm", Locale.US).format(Date(ms))
+
     private fun createChannels() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CH_STATUS, getString(R.string.channel_status), NotificationManager.IMPORTANCE_LOW)
         )
+        // Trillen doet de app zelf, zodat het met de instelling aan en uit kan.
         val alert = NotificationChannel(CH_ALERT, getString(R.string.channel_alert), NotificationManager.IMPORTANCE_HIGH).apply {
-            enableVibration(true)
-            vibrationPattern = VIBRATION
+            enableVibration(false)
         }
         nm.createNotificationChannel(alert)
+        nm.deleteNotificationChannel("alert") // kanaal van de eerste versie
     }
 
     private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
@@ -226,12 +266,12 @@ class MonitorService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    private fun statusNotification(text: String): Notification {
-        val stop = PendingIntent.getService(
-            this, 1, Intent(this, MonitorService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CH_STATUS)
+    private fun serviceIntent(action: String, code: Int): PendingIntent = PendingIntent.getService(
+        this, code, Intent(this, MonitorService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun statusNotification(text: String): Notification =
+        NotificationCompat.Builder(this, CH_STATUS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
@@ -240,9 +280,9 @@ class MonitorService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setLocalOnly(true) // niet doorsturen naar het horloge, alleen de waarschuwing
-            .addAction(0, getString(R.string.stop), stop)
+            .addAction(0, getString(R.string.pause_hour), serviceIntent(ACTION_PAUSE, 2))
+            .addAction(0, getString(R.string.stop), serviceIntent(ACTION_STOP, 1))
             .build()
-    }
 
     private fun updateStatus(text: String) {
         getSystemService(NotificationManager::class.java).notify(ID_STATUS, statusNotification(text))
@@ -255,12 +295,13 @@ class MonitorService : Service() {
             .setContentText(getString(R.string.alert_text, db, threshold))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVibrate(VIBRATION)
             .setContentIntent(openAppIntent())
             .setAutoCancel(true)
+            .setLocalOnly(!Prefs.watch(this))
+            .addAction(0, getString(R.string.pause_hour), serviceIntent(ACTION_PAUSE, 3))
             .build()
         getSystemService(NotificationManager::class.java).notify(ID_ALERT, n)
-        vibrate()
+        if (Prefs.vibrate(this)) vibrate()
     }
 
     private fun vibrate() {
@@ -277,13 +318,19 @@ class MonitorService : Service() {
 
     companion object {
         const val ACTION_STOP = "nl.decibelwacht.STOP"
+        const val ACTION_PAUSE = "nl.decibelwacht.PAUSE"
+        const val PAUSE_MS = 60 * 60_000L
         private const val CH_STATUS = "status"
-        private const val CH_ALERT = "alert"
+        private const val CH_ALERT = "alert_v2"
         private const val ID_STATUS = 1
         private const val ID_ALERT = 2
-        private const val ALERT_AFTER_WINDOWS = 4          // ~1 seconde
+        private const val SAMPLE_RATE = 16000                 // genoeg voor een geluidsniveau, zuiniger dan 44,1 kHz
+        private const val CHUNK = 1024                        // ~64 ms
+        private const val CHUNKS_PER_WINDOW = 4               // ~256 ms per meetvenster
+        private const val WINDOW_SEC = 0.256f                 // CHUNK * CHUNKS_PER_WINDOW / SAMPLE_RATE
+        private const val ALERT_AFTER_WINDOWS = 4             // ~1 seconde
         private const val ALERT_COOLDOWN_MS = 30_000L
-        private const val MEASURE_MS = 10_000L             // meetduur per keer bij een interval
+        private const val MEASURE_MS = 10_000L                // meetduur per keer bij een interval
         private val VIBRATION = longArrayOf(0, 500, 200, 500, 200, 900)
 
         fun start(context: Context) {

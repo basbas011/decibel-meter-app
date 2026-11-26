@@ -24,4 +24,6 @@
     <string name="from_time">Van %1$s</string>
     <string name="to_time">Tot %1$s</string>
     <string name="hint_interval">Meer minuten tussen metingen spaart batterij, maar een kort hard geluid ertussen wordt gemist.</string>
+    <string name="status_paused">Gepauzeerd tot %1$s</string>
+    <string name="pause_hour">Pauze 1 uur</string>
 </resources>

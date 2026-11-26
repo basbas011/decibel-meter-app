@@ -1,6 +1,11 @@
 <resources>
-    <color name="bg">#0F1420</color>
-    <color name="card">#181F2E</color>
-    <color name="accent">#40A9FF</color>
-    <color name="ic_bg">#0F1420</color>
+    <color name="bg">#06222A</color>
+    <color name="ink">#EEFCFB</color>
+    <color name="ink_dim">#B3EEFCFB</color>
+    <color name="ink_faint">#8CEEFCFB</color>
+    <color name="accent">#3CC7AD</color>
+    <color name="hot">#FF8A63</color>
+    <color name="white">#FFFFFF</color>
+    <color name="track_off">#40FFFFFF</color>
+    <color name="ic_bg">#06222A</color>
 </resources>

@@ -34,6 +34,17 @@ object Prefs {
     fun endMinutes(c: Context): Int = sp(c).getInt("sch_end", 22 * 60)
     fun setEndMinutes(c: Context, v: Int) = sp(c).edit().putInt("sch_end", v).apply()
 
+    fun vibrate(c: Context): Boolean = sp(c).getBoolean("vibrate", true)
+    fun setVibrate(c: Context, v: Boolean) = sp(c).edit().putBoolean("vibrate", v).apply()
+
+    fun watch(c: Context): Boolean = sp(c).getBoolean("watch", true)
+    fun setWatch(c: Context, v: Boolean) = sp(c).edit().putBoolean("watch", v).apply()
+
+    /** Tijdstip (ms) tot wanneer de bewaking gepauzeerd is. 0 = niet gepauzeerd. */
+    fun pausedUntil(c: Context): Long = sp(c).getLong("paused_until", 0L)
+    fun setPausedUntil(c: Context, v: Long) = sp(c).edit().putLong("paused_until", v).apply()
+    fun isPaused(c: Context): Boolean = pausedUntil(c) > System.currentTimeMillis()
+
     /** Is het nu een moment waarop de app volgens het schema mag meten? */
     fun inSchedule(c: Context): Boolean {
         if (!scheduleEnabled(c)) return true

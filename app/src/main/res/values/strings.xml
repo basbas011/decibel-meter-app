@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">DecibelWacht</string>
+    <string name="start">Start bewaking</string>
+    <string name="stop">Stop</string>
+    <string name="status_off">Bewaking staat uit</string>
+    <string name="status_listening">Luistert op de achtergrond…</string>
+    <string name="status_ok">Geluidsniveau is prima</string>
+    <string name="status_too_loud">Te hard! Neem even afstand of bescherm je oren</string>
+    <string name="need_mic">Zonder toegang tot de microfoon kan de app niet meten</string>
+    <string name="threshold_label">Waarschuw boven %1$d dB</string>
+    <string name="calibration_label">Kalibratie: +%1$d dB</string>
+    <string name="hint_calibration">De gegevens zijn een schatting: telefoonmicrofoons verschillen. Kalibreer met een andere decibelmeter als je het precies wilt weten.</string>
+    <string name="channel_status">Bewaking actief</string>
+    <string name="channel_alert">Te hard geluid</string>
+    <string name="alert_title">Te hard geluid!</string>
+    <string name="alert_text">Nu %1$d dB (grens %2$d dB). Bescherm je oren.</string>
+    <string name="threshold_title">Grens voor melding</string>
+    <string name="calibration_title">Kalibratie</string>
+</resources>

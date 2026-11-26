@@ -8,6 +8,8 @@
         <item name="android:fontFamily">@font/manrope_medium</item>
     </style>
 
+    <style name="DW" />
+
     <style name="DW.Slider" parent="Widget.Material3.Slider">
         <item name="thumbColor">@color/white</item>
         <item name="trackColorActive">@color/white</item>

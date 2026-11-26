@@ -191,6 +191,7 @@ class MonitorService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setLocalOnly(true) // niet doorsturen naar het horloge, alleen de waarschuwing
             .addAction(0, getString(R.string.stop), stop)
             .build()
     }
